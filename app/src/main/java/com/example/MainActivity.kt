@@ -432,13 +432,13 @@ fun ShortsBlockerHomeScreen(modifier: Modifier = Modifier, onNavigateToSettings:
 
     val cooldownOptions = listOf(1, 2, 3, 4, 5)
     var cooldownIndex by remember {
-        val mins = sharedPrefs.getInt("session_duration_minutes", 5)
+        val mins = sharedPrefs.getInt("session_duration_minutes", FrictionRules.DEFAULT_SESSION_MINUTES)
         val initialIdx = cooldownOptions.indexOfLast { it <= mins }.coerceAtLeast(0)
         mutableFloatStateOf(initialIdx.toFloat())
     }
     
     var allowanceMins by remember {
-        val raw = sharedPrefs.getInt("daily_relief_minutes", 30)
+        val raw = sharedPrefs.getInt("daily_relief_minutes", FrictionRules.DEFAULT_RELIEF_MINUTES)
         val clamped = raw.coerceIn(0, 30)
         if (raw != clamped) {
             sharedPrefs.edit().putInt("daily_relief_minutes", clamped).apply()
@@ -466,7 +466,7 @@ fun ShortsBlockerHomeScreen(modifier: Modifier = Modifier, onNavigateToSettings:
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 bypassCount = sharedPrefs.getInt("bypass_count", 0)
                 recentBypasses = BypassLog.loadRecent(sharedPrefs)
-                allowanceMins = sharedPrefs.getInt("daily_relief_minutes", 30).coerceIn(0, 30).toFloat()
+                allowanceMins = sharedPrefs.getInt("daily_relief_minutes", FrictionRules.DEFAULT_RELIEF_MINUTES).coerceIn(0, 30).toFloat()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1361,6 +1361,10 @@ fun ShortsBlockerSettingsScreen(modifier: Modifier = Modifier, onNavigateBack: (
     var nightStrictEnabled by remember { mutableStateOf(FrictionRules.nightEnabled(sharedPrefs)) }
     var nightStartHour by remember { mutableFloatStateOf(FrictionRules.nightStart(sharedPrefs).toFloat()) }
     var nightEndHour by remember { mutableFloatStateOf(FrictionRules.nightEnd(sharedPrefs).toFloat()) }
+    var detectionReportEnabled by remember { mutableStateOf(sharedPrefs.getBoolean(DetectionRules.KEY_REPORT_ENABLED, false)) }
+    var extraIdsYouTube by remember { mutableStateOf(sharedPrefs.getString(DetectionRules.KEY_EXTRA_YOUTUBE, "") ?: "") }
+    var extraIdsInstagram by remember { mutableStateOf(sharedPrefs.getString(DetectionRules.KEY_EXTRA_INSTAGRAM, "") ?: "") }
+    var extraIdsSnapchat by remember { mutableStateOf(sharedPrefs.getString(DetectionRules.KEY_EXTRA_SNAPCHAT, "") ?: "") }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -1767,7 +1771,7 @@ fun ShortsBlockerSettingsScreen(modifier: Modifier = Modifier, onNavigateBack: (
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Hides app from Home Screen, App Drawer & Recent Apps. Reopen only via Accessibility Settings.",
+                                        text = "Hides the app from Recent Apps and stops it from opening when you tap its icon while protection is running. Open it via Accessibility Settings instead.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1848,6 +1852,94 @@ fun ShortsBlockerSettingsScreen(modifier: Modifier = Modifier, onNavigateBack: (
                                 }
                             }
                         }
+                    }
+                }
+
+                if (showDeveloperSettings) {
+                    Column {
+                        Text(
+                            text = "Detection Tools",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
+                        )
+                        ElevatedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = CardDefaults.elevatedCardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer
+                            ),
+                            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    "YouTube, Instagram and Snapchat rename their internal view IDs in updates. " +
+                                        "If Shorts/Reels are not being caught: turn the report on, watch a Short for a few seconds, " +
+                                        "then Copy the report. A big view that shows blocked=0 is the player; add part of its ID below.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Detection report", fontWeight = FontWeight.Bold)
+                                    Switch(
+                                        checked = detectionReportEnabled,
+                                        onCheckedChange = {
+                                            detectionReportEnabled = it
+                                            sharedPrefs.edit().putBoolean(DetectionRules.KEY_REPORT_ENABLED, it).apply()
+                                        }
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = {
+                                        val text = sharedPrefs.getString(DetectionRules.KEY_REPORT_TEXT, "") ?: ""
+                                        if (text.isBlank()) {
+                                            Toast.makeText(context, "Report is empty. Turn it on and open Shorts first.", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Detection report", text))
+                                            Toast.makeText(context, "Report copied", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }) { Text("Copy report") }
+                                    OutlinedButton(onClick = {
+                                        sharedPrefs.edit().putString(DetectionRules.KEY_REPORT_TEXT, "").apply()
+                                        Toast.makeText(context, "Report cleared", Toast.LENGTH_SHORT).show()
+                                    }) { Text("Clear") }
+                                }
+                                OutlinedTextField(
+                                    value = extraIdsYouTube,
+                                    onValueChange = {
+                                        extraIdsYouTube = it
+                                        sharedPrefs.edit().putString(DetectionRules.KEY_EXTRA_YOUTUBE, it).apply()
+                                    },
+                                    label = { Text("Extra YouTube view IDs") },
+                                    supportingText = { Text("Comma separated, at least ${DetectionRules.MIN_EXTRA_ID_LENGTH} characters each") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = extraIdsInstagram,
+                                    onValueChange = {
+                                        extraIdsInstagram = it
+                                        sharedPrefs.edit().putString(DetectionRules.KEY_EXTRA_INSTAGRAM, it).apply()
+                                    },
+                                    label = { Text("Extra Instagram view IDs") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = extraIdsSnapchat,
+                                    onValueChange = {
+                                        extraIdsSnapchat = it
+                                        sharedPrefs.edit().putString(DetectionRules.KEY_EXTRA_SNAPCHAT, it).apply()
+                                    },
+                                    label = { Text("Extra Snapchat view IDs") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
 
