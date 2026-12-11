@@ -432,13 +432,13 @@ fun ShortsBlockerHomeScreen(modifier: Modifier = Modifier, onNavigateToSettings:
 
     val cooldownOptions = listOf(1, 2, 3, 4, 5)
     var cooldownIndex by remember {
-        val mins = sharedPrefs.getInt("session_duration_minutes", FrictionRules.DEFAULT_SESSION_MINUTES)
+        val mins = sharedPrefs.getInt("session_duration_minutes", 5)
         val initialIdx = cooldownOptions.indexOfLast { it <= mins }.coerceAtLeast(0)
         mutableFloatStateOf(initialIdx.toFloat())
     }
     
     var allowanceMins by remember {
-        val raw = sharedPrefs.getInt("daily_relief_minutes", FrictionRules.DEFAULT_RELIEF_MINUTES)
+        val raw = sharedPrefs.getInt("daily_relief_minutes", 30)
         val clamped = raw.coerceIn(0, 30)
         if (raw != clamped) {
             sharedPrefs.edit().putInt("daily_relief_minutes", clamped).apply()
@@ -451,8 +451,6 @@ fun ShortsBlockerHomeScreen(modifier: Modifier = Modifier, onNavigateToSettings:
     
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var bypassCount by remember { mutableIntStateOf(sharedPrefs.getInt("bypass_count", 0)) }
-    var dailyBypassLimit by remember { mutableFloatStateOf(BypassLog.dailyLimit(sharedPrefs).coerceIn(1, 10).toFloat()) }
-    var recentBypasses by remember { mutableStateOf(BypassLog.loadRecent(sharedPrefs)) }
     var isPasswordSectionExpanded by remember { mutableStateOf(!isCustomPasswordSet) }
     var showPostOnboardingPasswordSheet by remember {
         mutableStateOf(
@@ -465,8 +463,7 @@ fun ShortsBlockerHomeScreen(modifier: Modifier = Modifier, onNavigateToSettings:
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 bypassCount = sharedPrefs.getInt("bypass_count", 0)
-                recentBypasses = BypassLog.loadRecent(sharedPrefs)
-                allowanceMins = sharedPrefs.getInt("daily_relief_minutes", FrictionRules.DEFAULT_RELIEF_MINUTES).coerceIn(0, 30).toFloat()
+                allowanceMins = sharedPrefs.getInt("daily_relief_minutes", 30).coerceIn(0, 30).toFloat()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1092,129 +1089,6 @@ fun ShortsBlockerHomeScreen(modifier: Modifier = Modifier, onNavigateToSettings:
                     }
                 }
 
-                // Daily Bypass Limit Section
-                item {
-                    Text(
-                        text = "Daily Bypass Limit",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
-                    )
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ),
-                        shape = RoundedCornerShape(24.dp),
-                        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Password Bypasses Per Day",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "After this many bypasses, only Go Back is left for the day. Every bypass also makes the next wait longer and the access time shorter.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = RoundedCornerShape(50)
-                                ) {
-                                    Text(
-                                        text = "${dailyBypassLimit.roundToInt()} / day",
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(18.dp))
-                            Slider(
-                                value = dailyBypassLimit,
-                                onValueChange = { dailyBypassLimit = it },
-                                onValueChangeFinished = {
-                                    sharedPrefs.edit()
-                                        .putInt(BypassLog.KEY_DAILY_LIMIT, dailyBypassLimit.roundToInt())
-                                        .apply()
-                                },
-                                valueRange = 1f..10f,
-                                steps = 8
-                            )
-                        }
-                    }
-                }
-
-                // Weekly Bypass Log Section
-                item {
-                    Text(
-                        text = "This Week's Bypasses",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
-                    )
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ),
-                        shape = RoundedCornerShape(24.dp),
-                        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            if (recentBypasses.isEmpty()) {
-                                Text(
-                                    text = "No bypasses in the last 7 days. Keep it up!",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                Text(
-                                    text = "${recentBypasses.size} bypass${if (recentBypasses.size == 1) "" else "es"} in the last 7 days",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                val timeFormat = remember {
-                                    java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale.getDefault())
-                                }
-                                recentBypasses.take(6).forEach { entry ->
-                                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                        Text(
-                                            text = "${timeFormat.format(java.util.Date(entry.timeMs))} • ${entry.app}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = entry.reason,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                                if (recentBypasses.size > 6) {
-                                    Text(
-                                        text = "+ ${recentBypasses.size - 6} more",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // Session Cooldown Section
                 item {
                     Text(
@@ -1356,15 +1230,6 @@ fun ShortsBlockerSettingsScreen(modifier: Modifier = Modifier, onNavigateBack: (
     var enableFloatingTimer by remember {
         mutableStateOf(sharedPrefs.getBoolean("enable_floating_timer", false))
     }
-    var swipeLimitEnabled by remember { mutableStateOf(FrictionRules.swipeLimitEnabled(sharedPrefs)) }
-    var swipeLimitCount by remember { mutableFloatStateOf(FrictionRules.swipeLimit(sharedPrefs).toFloat()) }
-    var nightStrictEnabled by remember { mutableStateOf(FrictionRules.nightEnabled(sharedPrefs)) }
-    var nightStartHour by remember { mutableFloatStateOf(FrictionRules.nightStart(sharedPrefs).toFloat()) }
-    var nightEndHour by remember { mutableFloatStateOf(FrictionRules.nightEnd(sharedPrefs).toFloat()) }
-    var detectionReportEnabled by remember { mutableStateOf(sharedPrefs.getBoolean(DetectionRules.KEY_REPORT_ENABLED, false)) }
-    var extraIdsYouTube by remember { mutableStateOf(sharedPrefs.getString(DetectionRules.KEY_EXTRA_YOUTUBE, "") ?: "") }
-    var extraIdsInstagram by remember { mutableStateOf(sharedPrefs.getString(DetectionRules.KEY_EXTRA_INSTAGRAM, "") ?: "") }
-    var extraIdsSnapchat by remember { mutableStateOf(sharedPrefs.getString(DetectionRules.KEY_EXTRA_SNAPCHAT, "") ?: "") }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -1538,205 +1403,6 @@ fun ShortsBlockerSettingsScreen(modifier: Modifier = Modifier, onNavigateBack: (
                     }
                 }
 
-                // Swipe Limit Section
-                Column {
-                    Text(
-                        text = "Swipe Limit",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
-                    )
-
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ),
-                        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Limit Swipes",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "While Shorts are allowed (after an unlock or inside your daily allowance), the lock screen returns after this many swipes.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Switch(
-                                    checked = swipeLimitEnabled,
-                                    onCheckedChange = {
-                                        swipeLimitEnabled = it
-                                        sharedPrefs.edit().putBoolean(FrictionRules.KEY_SWIPE_LIMIT_ENABLED, it).apply()
-                                    }
-                                )
-                            }
-
-                            if (swipeLimitEnabled) {
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Swipes allowed",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = "${swipeLimitCount.roundToInt()}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Slider(
-                                    value = swipeLimitCount,
-                                    onValueChange = { swipeLimitCount = it },
-                                    onValueChangeFinished = {
-                                        sharedPrefs.edit()
-                                            .putInt(FrictionRules.KEY_SWIPE_LIMIT, swipeLimitCount.roundToInt())
-                                            .apply()
-                                    },
-                                    valueRange = FrictionRules.MIN_SWIPE_LIMIT.toFloat()..FrictionRules.MAX_SWIPE_LIMIT.toFloat(),
-                                    steps = FrictionRules.MAX_SWIPE_LIMIT - FrictionRules.MIN_SWIPE_LIMIT - 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Night Mode Section
-                Column {
-                    Text(
-                        text = "Night Mode",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
-                    )
-
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ),
-                        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Auto Strict at Night",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "In these hours there is no password option. Shorts and Reels are closed straight away, even during your daily allowance.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Switch(
-                                    checked = nightStrictEnabled,
-                                    onCheckedChange = {
-                                        nightStrictEnabled = it
-                                        sharedPrefs.edit().putBoolean(FrictionRules.KEY_NIGHT_ENABLED, it).apply()
-                                    }
-                                )
-                            }
-
-                            if (nightStrictEnabled) {
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "From",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = FrictionRules.formatHour(nightStartHour.roundToInt()),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Slider(
-                                    value = nightStartHour,
-                                    onValueChange = { nightStartHour = it },
-                                    onValueChangeFinished = {
-                                        sharedPrefs.edit()
-                                            .putInt(FrictionRules.KEY_NIGHT_START, nightStartHour.roundToInt())
-                                            .apply()
-                                    },
-                                    valueRange = 0f..23f,
-                                    steps = 22
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Until",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = FrictionRules.formatHour(nightEndHour.roundToInt()),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Slider(
-                                    value = nightEndHour,
-                                    onValueChange = { nightEndHour = it },
-                                    onValueChangeFinished = {
-                                        sharedPrefs.edit()
-                                            .putInt(FrictionRules.KEY_NIGHT_END, nightEndHour.roundToInt())
-                                            .apply()
-                                    },
-                                    valueRange = 0f..23f,
-                                    steps = 22
-                                )
-                                if (nightStartHour.roundToInt() == nightEndHour.roundToInt()) {
-                                    Text(
-                                        text = "Start and end are the same, so Night Mode will never be active.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // Stealth Mode Section
                 Column {
                     Text(
@@ -1771,7 +1437,7 @@ fun ShortsBlockerSettingsScreen(modifier: Modifier = Modifier, onNavigateBack: (
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Hides the app from Recent Apps and stops it from opening when you tap its icon while protection is running. Open it via Accessibility Settings instead.",
+                                        text = "Hides app from Home Screen, App Drawer & Recent Apps. Reopen only via Accessibility Settings.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1852,94 +1518,6 @@ fun ShortsBlockerSettingsScreen(modifier: Modifier = Modifier, onNavigateBack: (
                                 }
                             }
                         }
-                    }
-                }
-
-                if (showDeveloperSettings) {
-                    Column {
-                        Text(
-                            text = "Detection Tools",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 8.dp, bottom = 8.dp)
-                        )
-                        ElevatedCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.elevatedCardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer
-                            ),
-                            elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(
-                                    "YouTube, Instagram and Snapchat rename their internal view IDs in updates. " +
-                                        "If Shorts/Reels are not being caught: turn the report on, watch a Short for a few seconds, " +
-                                        "then Copy the report. A big view that shows blocked=0 is the player; add part of its ID below.",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Detection report", fontWeight = FontWeight.Bold)
-                                    Switch(
-                                        checked = detectionReportEnabled,
-                                        onCheckedChange = {
-                                            detectionReportEnabled = it
-                                            sharedPrefs.edit().putBoolean(DetectionRules.KEY_REPORT_ENABLED, it).apply()
-                                        }
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = {
-                                        val text = sharedPrefs.getString(DetectionRules.KEY_REPORT_TEXT, "") ?: ""
-                                        if (text.isBlank()) {
-                                            Toast.makeText(context, "Report is empty. Turn it on and open Shorts first.", Toast.LENGTH_LONG).show()
-                                        } else {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("Detection report", text))
-                                            Toast.makeText(context, "Report copied", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }) { Text("Copy report") }
-                                    OutlinedButton(onClick = {
-                                        sharedPrefs.edit().putString(DetectionRules.KEY_REPORT_TEXT, "").apply()
-                                        Toast.makeText(context, "Report cleared", Toast.LENGTH_SHORT).show()
-                                    }) { Text("Clear") }
-                                }
-                                OutlinedTextField(
-                                    value = extraIdsYouTube,
-                                    onValueChange = {
-                                        extraIdsYouTube = it
-                                        sharedPrefs.edit().putString(DetectionRules.KEY_EXTRA_YOUTUBE, it).apply()
-                                    },
-                                    label = { Text("Extra YouTube view IDs") },
-                                    supportingText = { Text("Comma separated, at least ${DetectionRules.MIN_EXTRA_ID_LENGTH} characters each") },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedTextField(
-                                    value = extraIdsInstagram,
-                                    onValueChange = {
-                                        extraIdsInstagram = it
-                                        sharedPrefs.edit().putString(DetectionRules.KEY_EXTRA_INSTAGRAM, it).apply()
-                                    },
-                                    label = { Text("Extra Instagram view IDs") },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedTextField(
-                                    value = extraIdsSnapchat,
-                                    onValueChange = {
-                                        extraIdsSnapchat = it
-                                        sharedPrefs.edit().putString(DetectionRules.KEY_EXTRA_SNAPCHAT, it).apply()
-                                    },
-                                    label = { Text("Extra Snapchat view IDs") },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
 

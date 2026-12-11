@@ -55,14 +55,6 @@ import okhttp3.RequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * Feedback is sent from its own scope, not from the screen's. The screen's scope is cancelled as soon
- * as the user leaves Settings, which silently dropped feedback that was still uploading.
- */
-private val feedbackScope = kotlinx.coroutines.CoroutineScope(
-    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShortsBlockerSystemSettingsScreen(
@@ -106,9 +98,6 @@ fun ShortsBlockerSystemSettingsScreen(
             feedbackImages = (feedbackImages + uris).distinct().take(5)
         }
     }
-
-    // Back should close the open "Update Available" page first, not leave Settings behind it.
-    BackHandler(enabled = showUpdateDialog != null) { showUpdateDialog = null }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -663,14 +652,13 @@ fun ShortsBlockerSystemSettingsScreen(
                                     feedbackImages = emptyList()
                                     Toast.makeText(context, "Sending feedback in background...", Toast.LENGTH_SHORT).show()
                                     
-                                    val appContext = context.applicationContext
-                                    feedbackScope.launch {
-                                        val success = sendFeedbackToTelegram(appContext, currentText, currentImages)
+                                    coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val success = sendFeedbackToTelegram(context, currentText, currentImages)
                                         withContext(kotlinx.coroutines.Dispatchers.Main) {
                                             if (success) {
-                                                Toast.makeText(appContext, "फीडबैक के लिए धन्यवाद!", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, "फीडबैक के लिए धन्यवाद!", Toast.LENGTH_LONG).show()
                                             } else {
-                                                Toast.makeText(appContext, "Failed to send feedback.", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, "Failed to send feedback.", Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     }
@@ -1306,7 +1294,7 @@ fun PrivacyPolicyScreen(onNavigateBack: () -> Unit) {
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = "Shorts Blocker uses Android Accessibility Services to detect short-form video screens (YouTube Shorts, Instagram Reels, Snapchat Spotlight). Blocking decisions and timers are calculated on your device.\n\n• Screen contents: the app reads view IDs and sizes to recognise Shorts. It does not store or send the text on your screen.\n• Stored on your device: your settings, the unlock password, and a short log of bypass reasons you typed.\n• Network use: the app contacts the internet only to check for updates and to send feedback you choose to submit.\n• Permissions are used only to show the friction overlay and keep the service running.",
+                                    text = "Shorts Blocker operates entirely on your device. It utilizes Android Accessibility Services solely to detect and intercept short-form video algorithms (YouTube Shorts, Instagram Reels, and Snapchat Spotlight).\n\n• Zero Data Tracking: We do not collect, monitor, store, or transmit your search history, personal messages, or screen contents.\n• Local Logic: All blocking heuristics and cooldown timers are calculated completely offline.\n• Minimal Permissions: Permissions granted to this app are used strictly to provide the mindful friction overlay.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     lineHeight = 22.sp

@@ -55,152 +55,12 @@ class ShortsBlockerService : AccessibilityService() {
     
     private var lastReliefUpdateTime = 0L
 
-    // Grace period of the most recent unlock. It shrinks with every bypass of the day (see BypassLog.graceMs).
-    private var lastGraceMs = 0L
-
-    // Detection helpers (see DetectionRules): view IDs the user added, and the optional detection report.
-    @Volatile private var extraIdsLoadedAt = 0L
-    @Volatile private var extraIdsYT: List<String> = emptyList()
-    @Volatile private var extraIdsIG: List<String> = emptyList()
-    @Volatile private var extraIdsSC: List<String> = emptyList()
-    private val detectionReport = DetectionReport()
-    @Volatile private var lastReportWriteTime = 0L
-    @Volatile private var lastReportText = ""
-    @Volatile
-    private var lastOverlayPermissionToastTime = 0L
-    private var unlockCountdownRunnable: Runnable? = null
-
-    private fun baseCooldownMs(): Long {
-        val minutes = sharedPreferences?.getInt("session_duration_minutes", FrictionRules.DEFAULT_SESSION_MINUTES)
-            ?: FrictionRules.DEFAULT_SESSION_MINUTES
-        return minutes * 60 * 1000L
-    }
-
-    private fun effectiveCooldownMs(): Long = if (lastGraceMs > 0L) lastGraceMs else baseCooldownMs()
-
-    // Swipe limit: number of Shorts swipes since the last unlock / the start of this Shorts visit.
-    private val swipeCount = java.util.concurrent.atomic.AtomicInteger(0)
-    @Volatile
-    private var lastSwipeCountedTime = 0L
-
-    private fun swipeLimitHit(): Boolean {
-        if (!FrictionRules.swipeLimitEnabled(sharedPreferences)) return false
-        return swipeCount.get() >= FrictionRules.swipeLimit(sharedPreferences)
-    }
-
-    /** Called every time Shorts are seen on screen. A long gap means a new visit, so counting starts again. */
-    private fun noteShortsSeen(now: Long) {
-        if (now - lastShortsActivityTime > FrictionRules.SWIPE_SESSION_RESET_MS) {
-            swipeCount.set(0)
-        }
-        lastShortsActivityTime = now
-    }
-
-    private fun registerSwipe(now: Long) {
-        if (now - lastSwipeCountedTime < FrictionRules.SWIPE_DEBOUNCE_MS) return
-        lastSwipeCountedTime = now
-        swipeCount.incrementAndGet()
-    }
-
-    private fun cancelUnlockCountdown() {
-        unlockCountdownRunnable?.let { mainHandler.removeCallbacks(it) }
-        unlockCountdownRunnable = null
-    }
-
-    /** Re-reads the "Extra View IDs" from settings, at most every 3 seconds. */
-    private fun refreshExtraIds() {
-        val now = System.currentTimeMillis()
-        if (now - extraIdsLoadedAt < 3_000L) return
-        extraIdsLoadedAt = now
-        extraIdsYT = DetectionRules.parseExtraIds(sharedPreferences?.getString(DetectionRules.KEY_EXTRA_YOUTUBE, ""))
-        extraIdsIG = DetectionRules.parseExtraIds(sharedPreferences?.getString(DetectionRules.KEY_EXTRA_INSTAGRAM, ""))
-        extraIdsSC = DetectionRules.parseExtraIds(sharedPreferences?.getString(DetectionRules.KEY_EXTRA_SNAPCHAT, ""))
-    }
-
-    /** Adds the big views on screen to the detection report and saves it (at most every 5 seconds). */
-    private fun recordDetectionReport(root: android.view.accessibility.AccessibilityNodeInfo, packageName: String, blocked: Boolean) {
-        val prefs = sharedPreferences ?: return
-        // "Clear" in Developer Settings empties the stored text. Forget what is kept in memory as well.
-        if (lastReportText.isNotEmpty() && prefs.getString(DetectionRules.KEY_REPORT_TEXT, "").isNullOrEmpty()) {
-            detectionReport.clear()
-            lastReportText = ""
-        }
-        val metrics = android.content.res.Resources.getSystem().displayMetrics
-        walkForReport(
-            root,
-            appLabelFor(packageName.lowercase()),
-            metrics.widthPixels.coerceAtLeast(1),
-            metrics.heightPixels.coerceAtLeast(1),
-            blocked,
-            0,
-            IntArray(1) { 0 }
-        )
-
-        val now = System.currentTimeMillis()
-        if (now - lastReportWriteTime > 5_000L && detectionReport.consumeChanged()) {
-            lastReportWriteTime = now
-            lastReportText = detectionReport.render()
-            prefs.edit().putString(DetectionRules.KEY_REPORT_TEXT, lastReportText).apply()
-        }
-    }
-
-    private fun walkForReport(
-        node: android.view.accessibility.AccessibilityNodeInfo?,
-        app: String,
-        screenWidth: Int,
-        screenHeight: Int,
-        blocked: Boolean,
-        depth: Int,
-        nodeCount: IntArray
-    ) {
-        if (node == null || depth > 40 || nodeCount[0] > 1000) return
-        nodeCount[0]++
-        try {
-            if (node.isVisibleToUser) {
-                val rect = android.graphics.Rect()
-                node.getBoundsInScreen(rect)
-                val widthPct = rect.width() * 100 / screenWidth
-                val heightPct = rect.height() * 100 / screenHeight
-                if (widthPct >= 60 && heightPct >= 60) {
-                    detectionReport.record(
-                        app,
-                        node.viewIdResourceName?.lowercase() ?: "",
-                        node.className?.toString() ?: "",
-                        widthPct,
-                        heightPct,
-                        blocked
-                    )
-                }
-            }
-            for (i in 0 until node.childCount) {
-                val child = try { node.getChild(i) } catch (e: Exception) { null }
-                if (child != null) {
-                    walkForReport(child, app, screenWidth, screenHeight, blocked, depth + 1, nodeCount)
-                    try { child.recycle() } catch (e: Exception) {}
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    private fun formatGrace(ms: Long): String =
-        if (ms >= 60_000L && ms % 60_000L == 0L) "${ms / 60_000L} min" else "${ms / 1000L}s"
-
-    private fun appLabelFor(pkg: String): String = when {
-        pkg.contains("youtube") -> "YouTube"
-        pkg.contains("instagram") -> "Instagram"
-        pkg.contains("snapchat") -> "Snapchat"
-        else -> "Unknown"
-    }
-
     private fun isTargetSocialApp(pkg: String): Boolean {
         return pkg.contains("youtube") || pkg.contains("instagram") || pkg.contains("snapchat")
     }
 
     private fun handleReliefTime(currentTime: Long, packageName: String): Boolean {
-        val dailyReliefMinutes = (sharedPreferences?.getInt("daily_relief_minutes", FrictionRules.DEFAULT_RELIEF_MINUTES)
-            ?: FrictionRules.DEFAULT_RELIEF_MINUTES).coerceIn(0, FrictionRules.MAX_RELIEF_MINUTES)
+        val dailyReliefMinutes = (sharedPreferences?.getInt("daily_relief_minutes", 0) ?: 0).coerceIn(0, 30)
         if (dailyReliefMinutes <= 0) return false
         
         val allowYt = sharedPreferences?.getBoolean("allowance_youtube", true) ?: true
@@ -272,7 +132,8 @@ class ShortsBlockerService : AccessibilityService() {
                             continue
                         }
                         val currentTime = System.currentTimeMillis()
-                        val sessionCooldownMs = effectiveCooldownMs()
+                        val sessionDurationMinutes = sharedPreferences?.getInt("session_duration_minutes", 2) ?: 2
+                        val sessionCooldownMs = sessionDurationMinutes * 60 * 1000L
                         
                         // Use atomic compareAndSet to avoid stalling the loop if onAccessibilityEvent is checking
                         if (isChecking.compareAndSet(false, true)) {
@@ -288,14 +149,13 @@ class ShortsBlockerService : AccessibilityService() {
                                         isWatchingShorts = checkNodeForShortsOrReels(rootNode, blockYT, blockIG, blockSC, 0, IntArray(1) { 0 })
                                         if (isWatchingShorts) {
                                             val isReliefActive = handleReliefTime(currentTime, packageName)
-                                            noteShortsSeen(currentTime)
-                                            val nightStrictNow = FrictionRules.isNightStrict(sharedPreferences)
-                                            if (nightStrictNow || swipeLimitHit() || (!isReliefActive && currentTime >= lastUnlockTime + sessionCooldownMs)) {
+                                            lastShortsActivityTime = currentTime
+                                            if (!isReliefActive && currentTime >= lastUnlockTime + sessionCooldownMs) {
                                                 val strictModeYT = sharedPreferences?.getBoolean("strict_mode_youtube", false) ?: false
                                                 val strictModeIG = sharedPreferences?.getBoolean("strict_mode_instagram", false) ?: false
                                                 val strictModeSC = sharedPreferences?.getBoolean("strict_mode_snapchat", false) ?: false
                                                 
-                                                val isStrictMode = nightStrictNow || when {
+                                                val isStrictMode = when {
                                                     packageName.contains("youtube") -> strictModeYT
                                                     packageName.contains("instagram") -> strictModeIG
                                                     packageName.contains("snapchat") -> strictModeSC
@@ -351,7 +211,8 @@ class ShortsBlockerService : AccessibilityService() {
     private fun showOrUpdateProgressOverlay(timeLeftMs: Long) {
         if (!Settings.canDrawOverlays(this)) return
 
-        val sessionCooldownMs = effectiveCooldownMs()
+        val sessionDurationMinutes = sharedPreferences?.getInt("session_duration_minutes", 2) ?: 2
+        val sessionCooldownMs = sessionDurationMinutes * 60 * 1000L
 
         mainHandler.post {
             if (progressOverlayView == null) {
@@ -454,9 +315,6 @@ class ShortsBlockerService : AccessibilityService() {
     private var lastBlockedPackage = ""
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
-    // What the phone was doing before the overlay paused it, so we only undo what we changed.
-    private var musicWasActive = false
-    private var musicWasMuted = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -529,9 +387,6 @@ class ShortsBlockerService : AccessibilityService() {
 
     private fun requestAudioFocusToPauseMedia() {
         try {
-            musicWasActive = audioManager?.isMusicActive == true
-            musicWasMuted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                audioManager?.isStreamMute(AudioManager.STREAM_MUSIC) == true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (audioFocusRequest == null) {
                     audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -584,20 +439,14 @@ class ShortsBlockerService : AccessibilityService() {
                 audioManager?.abandonAudioFocus { }
             }
             
-            // Dispatch Play, but only if something was actually playing before we paused it.
-            // Otherwise the Play key would start the last-used media app out of nowhere.
-            if (musicWasActive) {
-                val downEvent = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)
-                audioManager?.dispatchMediaKeyEvent(downEvent)
-                val upEvent = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY)
-                audioManager?.dispatchMediaKeyEvent(upEvent)
-            }
+            // Dispatch Play
+            val downEvent = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)
+            audioManager?.dispatchMediaKeyEvent(downEvent)
+            val upEvent = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY)
+            audioManager?.dispatchMediaKeyEvent(upEvent)
 
             // Unmute
-            // Unmute only if the user had not muted media themselves before the overlay appeared.
-            if (!musicWasMuted) {
-                audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-            }
+            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -605,32 +454,6 @@ class ShortsBlockerService : AccessibilityService() {
 
     private var lastProcessTime = 0L
     private val THROTTLE_MS = 600L
-
-    @Volatile private var imePackages: Set<String> = emptySet()
-    @Volatile private var imePackagesLoadedAt = 0L
-
-    /**
-     * True for the on-screen keyboard. Tapping the password field opens the keyboard, and its window events
-     * must not be mistaken for "the user left the app", or the overlay is removed and shown again (countdown restarts).
-     * Uses the list of installed keyboards, plus name hints as a fallback.
-     */
-    private fun isInputMethodPackage(pkg: String): Boolean {
-        if (pkg.isEmpty()) return false
-        val now = System.currentTimeMillis()
-        if (now - imePackagesLoadedAt > 30_000L) {
-            imePackagesLoadedAt = now
-            imePackages = try {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-                imm.inputMethodList.map { it.packageName }.toSet()
-            } catch (e: Exception) {
-                imePackages
-            }
-        }
-        if (pkg in imePackages) return true
-        val p = pkg.lowercase()
-        return p.contains("inputmethod") || p.contains("keyboard") || p.contains("gboard") ||
-            p.contains("honeyboard") || p.contains("swiftkey") || p.endsWith(".ime")
-    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
@@ -640,7 +463,7 @@ class ShortsBlockerService : AccessibilityService() {
             val eventType = event.eventType
 
             val isSystemApp = packageName == "com.android.systemui" || packageName == "android"
-            val isKeyboard = isInputMethodPackage(packageName)
+            val isKeyboard = packageName.contains("inputmethod") || packageName.contains("keyboard") || packageName.contains("gboard")
 
             if (isSystemApp || isKeyboard) {
                 return
@@ -693,16 +516,13 @@ class ShortsBlockerService : AccessibilityService() {
                         if (activeRoot != null) {
                             val activePackage = activeRoot.packageName?.toString() ?: ""
                             if (activePackage.isNotEmpty() && !isTargetSocialApp(activePackage)) {
-                                if (isOverlayShowing && activePackage != this@ShortsBlockerService.packageName && !isInputMethodPackage(activePackage)) {
+                                if (isOverlayShowing && activePackage != this@ShortsBlockerService.packageName) {
                                     mainHandler.post { removeFrictionOverlay() }
                                 }
                                 try { activeRoot.recycle() } catch (e: Exception) {}
                                 return@launch
                             }
                             isAddictiveMedia = checkNodeForShortsOrReels(activeRoot, blockYT, blockIG, blockSC, 0, IntArray(1) { 0 })
-                            if (sharedPreferences?.getBoolean(DetectionRules.KEY_REPORT_ENABLED, false) == true) {
-                                recordDetectionReport(activeRoot, activePackage.ifEmpty { packageName }, isAddictiveMedia)
-                            }
                             try {
                                 activeRoot.recycle()
                             } catch (e: Exception) { /* ignore */ }
@@ -711,14 +531,12 @@ class ShortsBlockerService : AccessibilityService() {
                         if (isAddictiveMedia) {
                             val currentTimeMs = System.currentTimeMillis()
                             val isReliefActive = handleReliefTime(currentTimeMs, packageName)
-                            noteShortsSeen(currentTimeMs)
-                            if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) registerSwipe(currentTimeMs)
-                            val nightStrictNow = FrictionRules.isNightStrict(sharedPreferences)
+                            lastShortsActivityTime = currentTimeMs
                             val strictModeYT = sharedPreferences?.getBoolean("strict_mode_youtube", false) ?: false
                             val strictModeIG = sharedPreferences?.getBoolean("strict_mode_instagram", false) ?: false
                             val strictModeSC = sharedPreferences?.getBoolean("strict_mode_snapchat", false) ?: false
                             
-                            val isStrictMode = nightStrictNow || when {
+                            val isStrictMode = when {
                                 packageName.contains("youtube") -> strictModeYT
                                 packageName.contains("instagram") -> strictModeIG
                                 packageName.contains("snapchat") -> strictModeSC
@@ -727,9 +545,10 @@ class ShortsBlockerService : AccessibilityService() {
                             
                             lastBlockedPackage = packageName
                             
-                            val sessionCooldownMs = effectiveCooldownMs()
+                            val sessionDurationMinutes = sharedPreferences?.getInt("session_duration_minutes", 2) ?: 2
+                            val sessionCooldownMs = sessionDurationMinutes * 60 * 1000L
                             
-                            if (nightStrictNow || swipeLimitHit() || (!isReliefActive && currentTimeMs >= lastUnlockTime + sessionCooldownMs)) {
+                            if (!isReliefActive && currentTimeMs >= lastUnlockTime + sessionCooldownMs) {
                                 if (currentTimeMs < lastBackNavigationTime + BACK_NAVIGATION_COOLDOWN_MS) {
                                     return@launch
                                 }
@@ -801,7 +620,6 @@ class ShortsBlockerService : AccessibilityService() {
 
     private fun checkNodeForShortsOrReels(node: android.view.accessibility.AccessibilityNodeInfo?, blockYT: Boolean, blockIG: Boolean, blockSC: Boolean, depth: Int, nodeCount: IntArray): Boolean {
         if (node == null || !node.isVisibleToUser) return false
-        if (depth == 0) refreshExtraIds()
         if (depth > 40 || nodeCount[0] > 1000) return false // Max 40 depth, 1000 nodes
         nodeCount[0]++
 
@@ -817,28 +635,50 @@ class ShortsBlockerService : AccessibilityService() {
             }
 
             // Ignore bottom navigation bar elements so we don't block normal feeds accidentally
-            val nodePkg = node.packageName?.toString()?.lowercase() ?: ""
-            // View IDs the user added in Developer Settings always count, even if they contain a "nav-like" word.
-            val extraYT = blockYT && nodePkg.contains("youtube") && DetectionRules.matchesExtra(viewId, extraIdsYT)
-            val extraIG = blockIG && nodePkg.contains("instagram") && DetectionRules.matchesExtra(viewId, extraIdsIG)
-            val extraSC = blockSC && nodePkg.contains("snapchat") && DetectionRules.matchesExtra(viewId, extraIdsSC)
-            val isNavElement = !(extraYT || extraIG || extraSC) && DetectionRules.isNavElement(viewId)
+            val isNavElement = viewId.contains("tab") || viewId.contains("nav") || viewId.contains("bottom") || viewId.contains("bar") || viewId.contains("menu") || viewId.contains("icon") || viewId.contains("badge") || viewId.contains("button")
 
             if (!isNavElement && viewId.isNotEmpty()) {
                 // Filter YouTube Shorts player elements precisely
-                if (blockYT && (extraYT || DetectionRules.isYouTubeShortsId(viewId))) {
+                if (blockYT && (
+                    viewId == "com.google.android.youtube:id/reel_recycler" ||
+                    viewId == "com.google.android.youtube:id/shorts_player" ||
+                    viewId == "com.google.android.youtube:id/shorts_video_player" ||
+                    viewId == "com.google.android.youtube:id/reel_video_player" ||
+                    viewId.endsWith(":id/reel_recycler") ||
+                    (viewId.contains("shorts_") && viewId.contains("player")) ||
+                    (viewId.contains("reel_") && viewId.contains("player"))
+                )) {
                     if (isInsideYouTubeCreator(node)) return false
                     if (isNodeFullScreen(node)) return true
                 }
 
                 // Filter Instagram Reels elements precisely
-                if (blockIG && (extraIG || DetectionRules.isInstagramReelsId(viewId))) {
+                if (blockIG && (
+                    viewId.contains("clips_video") ||
+                    viewId.contains("reels_viewer") ||
+                    viewId.contains("clips_viewer") ||
+                    viewId.contains("reels_video") ||
+                    viewId.contains("clips_post") ||
+                    viewId.contains("clips_layout") ||
+                    viewId.contains("reels_clip") ||
+                    viewId.contains("clips_item") ||
+                    viewId.contains("layout_clips_viewer") ||
+                    viewId.endsWith(":id/reels_viewer_root") ||
+                    viewId.endsWith(":id/clips_viewer_root") ||
+                    viewId.contains("reels_video_player_layout")
+                )) {
                     if (isSafeInstagramContext(node)) return false
                     if (isNodeFullScreen(node)) return true
                 }
 
                 // Filter Snapchat Spotlight elements precisely
-                if (blockSC && (extraSC || DetectionRules.isSnapchatSpotlightId(viewId))) {
+                if (blockSC && (
+                    viewId.contains("spotlight") ||
+                    viewId.contains("discover_playback") ||
+                    viewId.contains("ngs_spotlight") ||
+                    viewId.contains("neon_spotlight") ||
+                    viewId.contains("playback_view")
+                )) {
                     if (isNodeFullScreen(node)) return true
                 }
             }
@@ -1060,13 +900,8 @@ class ShortsBlockerService : AccessibilityService() {
         if (isOverlayShowing) return
         
         if (!Settings.canDrawOverlays(this)) {
-            // This runs on every blocked scroll event; show the hint at most once every 30 seconds.
-            val now = System.currentTimeMillis()
-            if (now - lastOverlayPermissionToastTime > 30_000L) {
-                lastOverlayPermissionToastTime = now
-                mainHandler.post {
-                    Toast.makeText(this, "Shorts Blocker: Overlay Permission is required!", Toast.LENGTH_LONG).show()
-                }
+            mainHandler.post {
+                Toast.makeText(this, "Shorts Blocker: Overlay Permission is required!", Toast.LENGTH_LONG).show()
             }
             return
         }
@@ -1083,8 +918,6 @@ class ShortsBlockerService : AccessibilityService() {
                 PixelFormat.TRANSLUCENT
             )
             layoutParams.dimAmount = 0.65f
-            // Two text fields now: let the card shrink above the keyboard instead of hiding behind it.
-            layoutParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
 
             // Add Apple-style native blur support on Android 12 (API 31) and above
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
@@ -1112,84 +945,8 @@ class ShortsBlockerService : AccessibilityService() {
                 overlayView = container
 
                 val passwordInput = innerView.findViewById<EditText>(R.id.password_input)
-                val reasonInput = innerView.findViewById<EditText>(R.id.reason_input)
-                val bypassInfo = innerView.findViewById<TextView>(R.id.overlay_bypass_info)
                 val unlockButton = innerView.findViewById<Button>(R.id.unlock_button)
                 val exitButton = innerView.findViewById<Button>(R.id.exit_button)
-
-                // --- Extra friction -------------------------------------------------------
-                val bypassesToday = BypassLog.bypassesToday(sharedPreferences)
-                val dailyLimit = BypassLog.dailyLimit(sharedPreferences)
-                val limitReached = bypassesToday >= dailyLimit
-                val nextGraceMs = BypassLog.graceMs(baseCooldownMs(), bypassesToday)
-                val waitSeconds = BypassLog.unlockWaitSeconds(bypassesToday)
-                val appLabel = appLabelFor(lastBlockedPackage)
-                var unlockReady = false
-
-                // 1. No pasting: the password must be typed by hand every time.
-                //    Blocks the long-press menu, and any multi-character insert (paste, keyboard clipboard chip).
-                passwordInput?.apply {
-                    isLongClickable = false
-                    val noActionMode = object : android.view.ActionMode.Callback {
-                        override fun onCreateActionMode(mode: android.view.ActionMode?, menu: android.view.Menu?) = false
-                        override fun onPrepareActionMode(mode: android.view.ActionMode?, menu: android.view.Menu?) = false
-                        override fun onActionItemClicked(mode: android.view.ActionMode?, item: android.view.MenuItem?) = false
-                        override fun onDestroyActionMode(mode: android.view.ActionMode?) {}
-                    }
-                    customSelectionActionModeCallback = noActionMode
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        customInsertionActionModeCallback = noActionMode
-                    }
-                    filters = arrayOf<android.text.InputFilter>(
-                        android.text.InputFilter { source, _, _, _, _, _ ->
-                            if (source.length > 1) {
-                                Toast.makeText(this@ShortsBlockerService, "Pasting is disabled. Type it yourself.", Toast.LENGTH_SHORT).show()
-                                ""
-                            } else {
-                                null
-                            }
-                        }
-                    )
-                }
-
-                if (limitReached) {
-                    // 4. Daily limit reached: no password, no reason, no unlock. Only Go Back is left.
-                    reasonInput?.visibility = View.GONE
-                    passwordInput?.visibility = View.GONE
-                    unlockButton?.visibility = View.GONE
-                    innerView.findViewById<TextView>(R.id.overlay_subtitle)?.text =
-                        "You have used all $dailyLimit bypasses for today. The only way forward is back."
-                    bypassInfo?.text = "Bypass limit reached: $bypassesToday/$dailyLimit today"
-                } else {
-                    bypassInfo?.text = "Bypass ${bypassesToday + 1} of $dailyLimit today" +
-                        " • wait ${waitSeconds}s" +
-                        " • then ${formatGrace(nextGraceMs)} of access"
-
-                    // 2 + 3. The unlock button stays disabled while a countdown runs. The countdown grows
-                    //        with every bypass of the day (15s, 30s, 60s, 120s).
-                    var remaining = waitSeconds
-                    unlockButton?.isEnabled = false
-                    unlockButton?.alpha = 0.5f
-                    unlockButton?.text = "WAIT ${remaining}s"
-                    val tick = object : Runnable {
-                        override fun run() {
-                            remaining--
-                            if (remaining <= 0) {
-                                unlockReady = true
-                                unlockButton?.isEnabled = true
-                                unlockButton?.alpha = 1f
-                                unlockButton?.text = "AUTHORIZE"
-                                unlockCountdownRunnable = null
-                            } else {
-                                unlockButton?.text = "WAIT ${remaining}s"
-                                mainHandler.postDelayed(this, 1000L)
-                            }
-                        }
-                    }
-                    cancelUnlockCountdown()
-                    unlockCountdownRunnable = tick
-                    mainHandler.postDelayed(tick, 1000L)
-                }
 
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
                     (sharedPreferences?.getBoolean("material_you_dynamic", true) ?: true)
@@ -1214,15 +971,6 @@ class ShortsBlockerService : AccessibilityService() {
                 }
 
                 unlockButton?.setOnClickListener {
-                    if (limitReached || !unlockReady) return@setOnClickListener
-
-                    // 5. A short reason is required before the password is even checked.
-                    val reasonText = reasonInput?.text?.toString() ?: ""
-                    if (!BypassLog.isReasonValid(reasonText)) {
-                        reasonInput?.error = "Write at least ${BypassLog.MIN_REASON_WORDS} words: why do you need this?"
-                        return@setOnClickListener
-                    }
-
                     val correctPassword = try {
                         sharedPreferences?.getString("master_password", "I will not waste my time") ?: "I will not waste my time"
                     } catch (e: Exception) {
@@ -1238,10 +986,9 @@ class ShortsBlockerService : AccessibilityService() {
                             unlockButton?.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                         }
 
-                        lastGraceMs = nextGraceMs
-                        swipeCount.set(0) // a fresh unlock gives a fresh swipe allowance
                         lastUnlockTime = System.currentTimeMillis()
-                        sharedPreferences?.let { BypassLog.recordBypass(it, appLabel, reasonText) }
+                        val bypassCount = sharedPreferences?.getInt("bypass_count", 0) ?: 0
+                        sharedPreferences?.edit()?.putInt("bypass_count", bypassCount + 1)?.apply()
                         removeFrictionOverlay()
                     } else {
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -1425,7 +1172,6 @@ class ShortsBlockerService : AccessibilityService() {
         lastBackNavigationTime = System.currentTimeMillis()
         
         mainHandler.post {
-            cancelUnlockCountdown()
             if (!isOverlayShowing || overlayView == null) {
                 redirectToSafeFeed()
                 return@post
@@ -1451,7 +1197,6 @@ class ShortsBlockerService : AccessibilityService() {
 
     private fun removeFrictionOverlay() {
         mainHandler.post {
-            cancelUnlockCountdown()
             if (!isOverlayShowing || overlayView == null) return@post
             try {
                 windowManager.removeView(overlayView)
